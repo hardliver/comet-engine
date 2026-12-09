@@ -121,6 +121,14 @@ uint32_t engine_prof_load(void)
     return (uint32_t)(cyc * 1000 / L1_CYCLES_PER_FRAME);
 }
 
+// 記憶體：轉給 script.c（Lua 的配置函式在那裡）。
+// uint32_t：網頁的 JavaScript 讀 32 位元整數最方便；Lua 的用量不會超過 4 GB
+uint32_t engine_mem_used(void) { return (uint32_t)script_mem(); }
+uint32_t engine_mem_peak(void) { return (uint32_t)script_mem_peak(); }
+void engine_set_mem_limit(uint32_t bytes) { script_set_mem_limit(bytes); }
+void engine_set_gc_pause(int percent) { script_set_gc_pause(percent); }
+void engine_unload(void) { script_unload(); }
+
 // 量時間（主機調效能用）：平台給一個「現在幾微秒」的函式，就記下 _update、_draw、聲音各花多久。
 // core 不碰硬體，所以時間由平台提供；沒設定就不量
 static uint32_t (*timer_us)(void);

@@ -43,6 +43,11 @@
   .speed button + button { margin-left: -1px; }
   .speed button.on { background: var(--accent); border-color: var(--accent); color: #111; }
   #frame-count.fast { font-weight: 600; }   /* 加速中：粗體，提醒自己開著加速 */
+  #btn-pico.on { background: #29adff; border-color: #29adff; color: #111; }
+  .speed.off { opacity: 0.4; }               /* Pico 實機模式：加速不作用 */
+  #pico-stats { display: block; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: help; }
+  #pico-stats .bad { color: var(--error); }
+  #pico-stats .warn { color: #ffa300; }
   button, select {
     font: inherit;
     padding: 5px 10px;
@@ -330,6 +335,7 @@
   <span class="speed" id="speed" title="加速遊戲（開發用）：每 1/60 秒跑 2 或 4 幀。在遊戲畫面上按住 ` 鍵暫時 ×4">
     <button data-speed="1" class="on">×1</button><button data-speed="2">×2</button><button data-speed="4">×4</button>
   </span>
+  <button id="btn-pico" title="Pico 實機模式：照 Nova One 主機（Pico 2 W）的速度、記憶體、HDMI 顏色來跑。&#10;CPU 和顏色馬上切換；記憶體（程式放 Flash、Lua 限 RAM）在重新執行後套用">🐢 Pico 實機</button>
   <button id="btn-sound" title="聲音開關">🔊</button>
   <button id="btn-pause">暫停</button>
   <button id="btn-step" disabled>下一幀</button>
@@ -364,6 +370,7 @@
         <span id="budget" title="運算預算"><span class="budget-bar"><span class="budget-fill"></span></span><span class="budget-text">Pico —</span></span>
         <span id="frame-count"></span>
       </div>
+      <span id="pico-stats" hidden></span>
     </div>
     <div class="tabs">
       <button data-tab="console" class="on">主控台</button>

@@ -8,6 +8,7 @@ Nova One 的遊戲引擎。同一份 C 核心，編譯到三個平台：Mac（�
 
 - **單檔模式**：程式碼存在瀏覽器裡，適合小遊戲
 - **加速**（開發用）：工具列「×1／×2／×4」，或在遊戲畫面上按住 `（數字 1 左邊）暫時 ×4。每 1/60 秒多跑幾幀，結果和原速完全相同，不用改遊戲；只有 Studio 有
+- **Pico 實機模式**：工具列「🐢 Pico 實機」，隨時開關。照 Nova One 主機（Pico 2 W）的 CPU 速度跳格、HDMI 的 RGB332 顏色、Flash＋200 KB RAM 的記憶體來跑（記憶體在重新執行後套用）；狀態列下面顯示主機每秒畫幾張、RAM、Flash。原理和數字在 `platform/web/picosim.js`
 - **資料夾模式**（📁 開啟資料夾，需要 Chrome 或 Edge）：直接讀寫電腦上的專案資料夾，修改自動存回檔案；用 VS Code 等其他編輯器改檔案，Studio 也會自動重新載入
 
 ## 多檔案專案
@@ -53,6 +54,7 @@ platform/
     comet.js         載入引擎、遊戲迴圈（遊玩頁和編輯器共用）
     cart.js          多檔案專案合併成一個遊戲檔（編輯器和命令列共用）
     png.js           讀 PNG 圖片（不依賴任何套件）
+    picosim.js       Studio 的 Pico 實機模式：照主機主迴圈的規則算跳格（主機的數字集中在這裡）
     input.js         鍵盤、手把、觸控（判斷按了什麼）
     touchpad.js      手機虛擬手把的位置、配置、自訂
     index.html       遊玩頁（手機可用）
@@ -60,6 +62,7 @@ platform/
     vendor/          CodeMirror（編輯器元件，已打包）
 tools/
   check_web.mjs      網頁版自動測試
+  check_picosim.mjs  Pico 實機模式的跳格規則測試（不需要 wasm）
   cart.mjs           命令列版的遊戲檔合併工具
   editor/            重新打包 CodeMirror 用（平常不需要）
 ```
@@ -72,6 +75,7 @@ make                      # Mac 版
 ./build/mac games/xxx.lua out.ppm --replay 檔.rep   # 播放重播檔，檢查畫面是否一致（0 = 一致、3 = 不同）
 ./build/mac games/xxx.lua out.ppm --saves 資料夾    # 存檔寫在資料夾裡（沒加只存在記憶體）
 ./build/mac 系統.lua out.ppm --system --game id 遊戲.lua   # Nova 模式：系統卡匣＋遊戲清單，跑預設按鍵
+./build/mac games/xxx.lua out.ppm --mem-limit 200 --gc-pause 110   # Lua 記憶體上限（KB）、主機的回收門檻
 make serve                # 網頁版：瀏覽器開 http://localhost:8420
 make check                # 自動測試
 ```

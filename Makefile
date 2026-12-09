@@ -3,7 +3,7 @@
 #   make web     編譯網頁版到 build/web/
 #   make serve   在 http://localhost:8420 開啟網頁版（編輯器：/studio.html）
 #                （換埠號：make serve PORT=9000）
-#   make check   自動測試：網頁版與 Mac 版結果一致（含中文字、地圖、重播檔、存檔、現實時鐘、聲音、系統卡匣、資源包）、Lua 錯誤處理正常
+#   make check   自動測試：網頁版與 Mac 版結果一致（含中文字、地圖、重播檔、存檔、現實時鐘、聲音、系統卡匣、資源包）、Lua 錯誤處理正常、記憶體上限
 #   make clean   清除編譯結果
 #
 # -Wall -Wextra：開啟警告，讓編譯器幫你抓可疑的寫法
@@ -23,7 +23,7 @@ SHARED = $(CORE) $(LUA_SRC)
 
 # 網頁版要讓 JavaScript 呼叫的 C 函式（名稱前面要加底線）
 # malloc、free：JavaScript 要把 Lua 原始碼放進 wasm 的記憶體
-WEB_EXPORTS = _engine_init,_engine_load,_engine_check,_engine_check_error,_engine_eval,_engine_eval_result,_engine_profile,_engine_prof_instr,_engine_prof_pixels,_engine_prof_calls,_engine_prof_load,_engine_frame,_engine_frame_count,_input_set,_input_set_stick,_gfx_framebuffer,_gfx_palette,_engine_set_seed,_engine_seed,_engine_cart_sha,_replay_record_begin,_replay_snapshot,_replay_snapshot_size,_replay_play_begin,_replay_stop,_replay_state,_replay_frames,_replay_matched,_engine_load_system,_system_clear_games,_system_add_game,_system_set_info,_system_request,_system_request_game,_system_request_done,_pak_set,_audio_samples,_audio_sample_count,_malloc,_free
+WEB_EXPORTS = _engine_init,_engine_load,_engine_check,_engine_check_error,_engine_eval,_engine_eval_result,_engine_profile,_engine_prof_instr,_engine_prof_pixels,_engine_prof_calls,_engine_prof_load,_engine_mem_used,_engine_mem_peak,_engine_set_mem_limit,_engine_set_gc_pause,_engine_unload,_web_load_rom,_web_rom_off,_web_rom_used,_web_rom_cap,_engine_frame,_engine_frame_nodraw,_engine_frame_count,_input_set,_input_set_stick,_gfx_framebuffer,_gfx_palette,_engine_set_seed,_engine_seed,_engine_cart_sha,_replay_record_begin,_replay_snapshot,_replay_snapshot_size,_replay_play_begin,_replay_stop,_replay_state,_replay_frames,_replay_matched,_engine_load_system,_system_clear_games,_system_add_game,_system_set_info,_system_request,_system_request_game,_system_request_done,_pak_set,_audio_samples,_audio_sample_count,_malloc,_free
 
 # 網頁伺服器的埠號；?= 代表指令列沒有指定時才用這個值
 PORT ?= 8420
@@ -108,6 +108,13 @@ check: build/mac web build/text_test.lua build/map_test.lua build/data_test.lua 
 	./build/mac games/move_box.lua --compile build/move_box.nvc
 	./build/mac games/move_box.lua build/move_box_rom.ppm --rom build/move_box.nvc
 	cmp out.ppm build/move_box_rom.ppm
+	# 記憶體上限（Studio 的 Pico 實機模式）：沒上限時跑完；64 KB 上限時出錯 not enough memory；
+	# 上限夠用、回收門檻改成主機的 110 時，畫面和一般執行逐像素相同
+	./build/mac tests/mem/main.lua build/mem.ppm | grep -q "MEM OK"
+	./build/mac tests/mem/main.lua build/mem_limit.ppm --mem-limit 64 | grep -q "not enough memory"
+	./build/mac games/move_box.lua build/move_box_pico.ppm --rom build/move_box.nvc --mem-limit 200 --gc-pause 110
+	cmp out.ppm build/move_box_pico.ppm
+	node tools/check_picosim.mjs
 	node tools/check_web.mjs
 
 clean:

@@ -39,6 +39,77 @@ void *script_malloc(size_t n)
 static int failed = 0;
 
 // ============================================================
+// Lua 的記憶體：記錄用量、可以設上限（Studio 的「Pico 實機模式」模擬主機的 RAM）
+// ============================================================
+// Lua 每次要記憶體、還記憶體、改大小，都透過「配置函式」（lua_Alloc）。
+// luaL_newstate 預設用 realloc／free；我們換成自己的 counted_alloc，多做兩件事：
+//   1. 記下目前用了多少、最高用過多少（主機要知道遊戲最多吃多少 RAM）
+//   2. 有上限時，超過就回傳 NULL（假裝 malloc 失敗）
+// 回傳 NULL 之後 Lua 會自己先做一次完整的垃圾回收再試（lmem.c 的 tryagain），
+// 還是不夠才出錯「not enough memory」——和主機上 RAM 真的用完時一模一樣。
+//
+// Lua 規定配置函式的意思（lua.h 的 lua_Alloc）：
+//   ptr == NULL：要一塊新的 nsize bytes（這時 osize 不是大小，是物件種類，不能拿來算）
+//   nsize == 0 ：把 ptr（osize bytes）還回去
+//   其他        ：把 ptr 從 osize 改成 nsize bytes（realloc）
+// 「縮小」和「還回去」不可以失敗，所以只有變大的時候才檢查上限。
+static size_t mem_limit = 0;   // 0 = 不限
+static size_t mem_used = 0;    // 目前用了多少（和 lua_gc(LUA_GCCOUNT) 算的是同一個數字）
+static size_t mem_peak = 0;    // 這款遊戲載入後最高用過多少
+
+static void *counted_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
+{
+    (void)ud;
+    size_t old = (ptr != NULL) ? osize : 0;   // ptr 是 NULL 時 osize 是種類，不是大小
+    if (nsize == 0) {
+        free(ptr);
+        mem_used -= old;
+        return NULL;
+    }
+    if (mem_limit != 0 && nsize > old && mem_used - old + nsize > mem_limit) {
+        return NULL;   // 超過上限：當作 RAM 不夠（Lua 會先回收垃圾再試一次）
+    }
+    void *p = realloc(ptr, nsize);
+    if (p == NULL) return NULL;   // 真的不夠：ptr 原封不動，用量也不變
+    mem_used = mem_used - old + nsize;
+    if (mem_used > mem_peak) mem_peak = mem_used;
+    return p;
+}
+
+// 開一個新的 Lua 環境，換上 counted_alloc。
+// 為什麼不直接 lua_newstate(counted_alloc, ...)：luaL_newstate 還會設定 panic 和警告的處理函式，
+// 那兩個函式是 lauxlib.c 裡的 static，外面拿不到。所以先用它開，再換配置函式。
+// 換之前已經用 realloc 要的那幾塊，之後由 counted_alloc 用 free 還，同一套 malloc，沒問題；
+// 用量從 Lua 自己算的數字接著算（lua_gc COUNT 和我們算的是同一個東西：所有區塊大小的總和）
+static lua_State *new_counted_state(void)
+{
+    lua_State *s = luaL_newstate();
+    if (s == NULL) return NULL;
+    lua_setallocf(s, counted_alloc, NULL);
+    mem_used = (size_t)lua_gc(s, LUA_GCCOUNT) * 1024 + (size_t)lua_gc(s, LUA_GCCOUNTB);
+    mem_peak = mem_used;
+    return s;
+}
+
+void script_set_mem_limit(size_t bytes) { mem_limit = bytes; }
+size_t script_mem_peak(void) { return L != NULL ? mem_peak : 0; }
+
+// 垃圾回收的門檻（記憶體長到存活量的幾 % 才開始回收）。0 = 用預設：
+// 平台編譯時有 COMET_GC_PAUSE（主機 110）就用它，否則用 Lua 的預設 200
+#ifdef COMET_GC_PAUSE
+static int gc_pause = COMET_GC_PAUSE;
+#else
+static int gc_pause = 0;
+#endif
+void script_set_gc_pause(int percent)
+{
+    gc_pause = percent;
+    // 遊戲已經在跑也馬上生效（Studio 隨時切換 Pico 模式）。
+    // LUA_GCINC 的參數 0 代表「不改」；改回預設時只能傳 200（Lua 5.4 的預設值）
+    if (L != NULL) lua_gc(L, LUA_GCINC, gc_pause > 0 ? gc_pause : 200, 0, 0);
+}
+
+// ============================================================
 // 1. 給 Lua 呼叫的 API
 // ============================================================
 // 每個函式的格式都一樣：
@@ -685,27 +756,31 @@ void script_set_loader(ScriptLoader fn, void *ud)
     loader_ud = ud;
 }
 
-int script_load(const char *src, size_t len, const char *name, int is_system)
+void script_unload(void)
 {
     if (L != NULL) {
-        lua_close(L);   // 關掉上一款遊戲，釋放它用的全部記憶體
+        lua_close(L);   // 關掉遊戲，釋放它用的全部記憶體
+        L = NULL;       // 指標要清掉：關掉的環境不能再用（其他函式看到 NULL 就知道沒有遊戲）
     }
+}
+
+int script_load(const char *src, size_t len, const char *name, int is_system)
+{
+    script_unload();   // 關掉上一款遊戲
     failed = 0;
     rng_state = load_seed;   // 同一個種子 → 同一串亂數
 
     luarom_freeze_reset();   // 上一款遊戲凍結的表格不要了
-    L = luaL_newstate();
+    L = new_counted_state();
     if (L == NULL) {
         platform_log("記憶體不足，無法啟動 Lua");
         failed = 1;
         return 1;
     }
     open_libs(L, is_system);
-#ifdef COMET_GC_PAUSE
-    // 平台可以調整「記憶體長到存活量的幾 % 才回收垃圾」（Lua 預設 200%）。
-    // 主機 RAM 很少，設低一點（例如 120），代價是多花一點時間回收
-    lua_gc(L, LUA_GCINC, COMET_GC_PAUSE, 0, 0);
-#endif
+    // 「記憶體長到存活量的幾 % 才回收垃圾」（Lua 預設 200%）。
+    // 主機 RAM 很少，設低一點（110），代價是多花一點時間回收
+    if (gc_pause > 0) lua_gc(L, LUA_GCINC, gc_pause, 0, 0);
     install_hook();   // 新的 Lua 環境：hook 要重新裝
 
     // 編譯原始碼。"t" 代表只接受文字，不接受預先編譯好的二進位檔（比較安全）。

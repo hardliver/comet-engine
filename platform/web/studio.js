@@ -11,6 +11,7 @@ import {
     Decoration, indentWithTab, StreamLanguage, indentUnit, lua, oneDark,
 } from "./vendor/codemirror.js";
 import { createEngine, startLoop, createAudio } from "./comet.js";
+import { PICO } from "./picosim.js";
 import { setupKeyboard, readGamepad, merge } from "./input.js";
 import { buildCart, buildImages, buildMaps, buildData, dataFiles, dataEntries, imageEntries, imageFiles, mapFiles, mapLine, browserInflate, fontTextFiles, fontTextCode } from "./cart.js";
 import { createImageViewer } from "./imageview.js";
@@ -478,7 +479,10 @@ function run() {
         consoleAdd(e.message, "err");
         return;
     }
-    const err = engine.load(code);
+    // Pico 實機模式：記憶體上限、回收門檻要在載入之前設（最外層的程式和 _init 也算在內）
+    applyPicoMemory(picoOn);
+    const err = engine.load(code, { pico: picoOn });
+    loadedPico = picoOn;
     lastCart = code;
     debugPanel.reset();
     if (!err) consoleAdd("▶ 遊戲已重新開始", "info");
@@ -489,7 +493,7 @@ function run() {
 // 狀態列：目前第幾幀
 setInterval(() => {
     const paused = loop.isPaused();
-    const speed = loop.speed();
+    const speed = loop.pico() ? 1 : loop.speed();   // Pico 實機模式不加速
     $("frame-count").textContent = `${paused ? "⏸ " : ""}${speed > 1 ? `⏩ ×${speed}　` : ""}第 ${engine.frameCount()} 幀`;
     $("frame-count").className = paused ? "" : (speed > 1 ? "playing fast" : "playing");
     // 運算預算：最近 2 秒
@@ -514,6 +518,73 @@ setInterval(() => {
         "「瞬間」只有一兩幀超過，通常是換地圖、開戰的載入：在 Pico 上只是那一下掉一幀，沒關係。\n" +
         "係數是估計值，硬體到了再用實機校正。";
 }, 200);
+
+// ---- Pico 實機模式 ----
+// 開著時照 Nova One 主機（Pico 2 W）的樣子跑（數字和原理見 picosim.js）：
+//   CPU：用運算預算算出每一幀在主機上要花多久，照主機主迴圈的規則跳格——網頁上看到的卡頓就是主機上的卡頓
+//   顏色：HDMI 每個像素只有 8 位元（RGB332），顏色和主機的電視上一樣
+//   記憶體：程式、圖片、凍結的表格放進假的 Flash（3 MB），Lua 只能用約 200 KB，用完就出錯，和主機一樣
+// CPU 和顏色馬上切換；記憶體要重新載入遊戲才能換（程式放在哪裡是載入時決定的），所以按 ▶ 之後才套用。
+// 遊戲的結果不受影響：同一串輸入，開不開 Pico 模式，遊戲狀態都一樣（只是畫出來的張數不同）
+const PICO_KEY = "comet.studio.pico";
+let picoOn = false;
+try { picoOn = localStorage.getItem(PICO_KEY) === "1"; } catch (e) {}
+let loadedPico = false;   // 目前這款遊戲是不是用 Pico 的方式載入的
+function applyPicoMemory(on) {
+    engine.setMemLimit(on ? PICO.luaLimitKB * 1024 : 0);
+    engine.setGcPause(on ? PICO.gcPause : 0);
+}
+function applyPico() {
+    loop.setPico(picoOn);
+    $("btn-pico").classList.toggle("on", picoOn);
+    $("speed").classList.toggle("off", picoOn);
+    $("pico-stats").hidden = !picoOn;
+    // 遊戲已經是用 Pico 方式載入的：上限馬上跟著開關（關掉時解除上限，免得一直出錯）
+    if (loadedPico) applyPicoMemory(picoOn);
+    try { localStorage.setItem(PICO_KEY, picoOn ? "1" : "0"); } catch (e) {}
+}
+$("btn-pico").addEventListener("click", () => {
+    picoOn = !picoOn;
+    applyPico();
+    consoleAdd(picoOn ? "🐢 Pico 實機模式：CPU、顏色已套用" + (loadedPico ? "" : "；記憶體在按 ▶ 重新執行後套用")
+                      : "Pico 實機模式關閉" + (loadedPico ? "（記憶體上限已解除；按 ▶ 重新執行回到一般載入）" : ""), "info");
+    canvas.focus();
+});
+applyPico();
+
+// 狀態列第二行：主機上每秒畫幾張、跳幾張；Lua 記憶體；Flash
+let picoLast = { drawn: 0, skipped: 0, t: performance.now() };
+setInterval(() => {
+    if (!picoOn) return;
+    const s = loop.picoStats(), now = performance.now();
+    const sec = (now - picoLast.t) / 1000;
+    const fps = Math.round((s.drawn - picoLast.drawn) / sec);
+    const skip = Math.round((s.skipped - picoLast.skipped) / sec);
+    picoLast = { ...s, t: now };
+    const kb = (b) => Math.round(b / 1024);
+    const m = engine.mem();
+    const paused = loop.isPaused();
+    const fpsCls = paused ? "" : (fps < 45 ? "bad" : (fps < 58 ? "warn" : ""));
+    let html = `🐢 主機畫面 <span class="${fpsCls}">${paused ? "—" : fps} fps</span>` +
+        (skip > 0 && !paused ? `（跳過 ${skip}）` : "");
+    if (loadedPico) {
+        const memCls = m.peak > PICO.luaLimitKB * 1024 * 0.9 ? "bad" : (m.peak > PICO.luaLimitKB * 1024 * 0.75 ? "warn" : "");
+        html += `　RAM ${kb(m.used)}／${PICO.luaLimitKB} KB（最高 <span class="${memCls}">${kb(m.peak)}</span>）` +
+            `　Flash ${(m.rom / 1048576).toFixed(1)}／${(m.romCap / 1048576).toFixed(1)} MB`;
+    } else {
+        html += `　<span class="warn">記憶體：按 ▶ 重新執行後才模擬</span>`;
+    }
+    const el = $("pico-stats");
+    el.innerHTML = html;
+    el.title = "Pico 實機模式（Nova One 主機 = Pico 2 W，CPU 144 MHz）\n" +
+        "主機畫面：主機每秒交給電視幾張。一幀算不完（> 16.7 ms）就跳格：遊戲邏輯照樣每秒 60 次，只是少畫幾張；" +
+        "連 _update 都算不完時，整個遊戲會變慢。\n" +
+        "　每幀的時間 = 運算預算的預估 × " + PICO.cpuScale + "（實機校正倍數）＋ 聲音 " + PICO.audioMs + " ms，每輪再加 " + PICO.loopMs + " ms（複製畫面給 HDMI）\n" +
+        "RAM：Lua 用了多少／上限（實機可用堆積約 233 KB，扣掉 C 那邊估 33 KB）。用完時遊戲出錯 not enough memory，和主機一樣\n" +
+        "Flash：程式、圖片、字型、凍結的表格放在主機 Flash 的 3 MB 保留區\n" +
+        "顏色：主機 HDMI 每個像素 8 位元（紅 3、綠 3、藍 2 位元），比網頁暗一點、相近的顏色會變成同一個\n" +
+        "聲音：主機還沒有聲音輸出，這裡照樣出聲";
+}, 500);
 
 // 點遊戲畫面 → 鍵盤控制遊戲；點程式碼 → 鍵盤打字
 canvas.addEventListener("pointerdown", () => canvas.focus());
@@ -1138,7 +1209,7 @@ $("btn-step").addEventListener("click", () => loop.step());
 let chosenSpeed = 1;
 let turbo = false;
 function applySpeed() {
-    loop.setSpeed(turbo ? 4 : chosenSpeed);
+    loop.setSpeed(turbo ? 4 : chosenSpeed);   // Pico 實機模式時 comet.js 不看這個（主機不會加速）
     for (const b of $("speed").children) b.classList.toggle("on", Number(b.dataset.speed) === chosenSpeed);
 }
 for (const b of $("speed").children) {
