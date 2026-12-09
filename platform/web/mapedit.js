@@ -44,6 +44,7 @@ const OBJECT_TYPES = {
     lot:   { label: "設施空地", mark: "地", color: "#83769c", fields: [] },
     workbench: { label: "工作台", mark: "台", color: "#c2c3c7", fields: [] },
     bed:   { label: "床（睡覺過一天）", mark: "床", color: "#ff77a8", fields: [] },
+    ranch: { label: "牧場的柵欄", mark: "牧", color: "#a8e72e", fields: [["w", "幾格寬（從這格往右）", "int"]] },
     fire:  { label: "營火（傳送點）", mark: "火", color: "#ff6c24", fields: [] },
     raft:  { label: "木筏（灌溉渡水）", mark: "筏", color: "#1d2b53", fields: [
         ["to", "到哪張地圖", "map"], ["tx", "到達第幾欄", "int"], ["ty", "到達第幾列", "int"]] },
