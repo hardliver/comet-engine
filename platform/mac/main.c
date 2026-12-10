@@ -20,6 +20,8 @@
 //     或寫成 2026-10-22T14:05（秒可省略）。時間從那一刻開始，每 60 幀走 1 秒（跟著幀數走，結果每次一樣）。
 //     沒加就是「沒有時間來源」，clock() 回傳 nil（測試的結果不會因為哪天跑而不同）
 //   加上 --wav 檔.wav：這次執行所有的聲音存成 WAV（22050 Hz、16 位元、單聲道），可以聽、也可以比對（見 core/audio.h）
+//   加上 --mem-limit KB：Lua 記憶體上限（模擬主機的 RAM），超過時遊戲出錯 "not enough memory"
+//   加上 --gc-pause %：垃圾回收門檻（主機用 110，Lua 預設 200）
 //   加上 --profile：運算預算（Level 1）。跑完印出平均、最重的 5 幀（第幾幀、Lua 指令、像素、繪圖呼叫、預估 Pico 負載 %）
 //   ./build/mac 系統卡匣.lua 輸出圖檔 --system --game id 遊戲.lua [--game id 遊戲.lua …]
 //                                                    Nova 模式：載入系統卡匣，用另一組預先寫好的按鍵
@@ -574,6 +576,7 @@ int main(int argc, char **argv)
     const char *compile_path = NULL, *rom_path = NULL;
     int profile = 0;
     int system_mode = 0;
+    long mem_limit_kb = 0, gc_pause = 0;
     const char *game_ids[MAX_GAME_ARGS], *game_paths[MAX_GAME_ARGS];
     int ngames = 0;
     const char *positional[2] = { "games/move_box.lua", "out.ppm" };
@@ -602,6 +605,10 @@ int main(int argc, char **argv)
             }
         } else if (strcmp(argv[i], "--wav") == 0 && i + 1 < argc) {
             wav_path = argv[++i];
+        } else if (strcmp(argv[i], "--mem-limit") == 0 && i + 1 < argc) {
+            mem_limit_kb = atol(argv[++i]);
+        } else if (strcmp(argv[i], "--gc-pause") == 0 && i + 1 < argc) {
+            gc_pause = atol(argv[++i]);
         } else if (strcmp(argv[i], "--profile") == 0) {
             profile = 1;
         } else if (strcmp(argv[i], "--system") == 0) {
@@ -685,6 +692,9 @@ int main(int argc, char **argv)
     }
 
     if (profile) engine_profile(1);
+    // 記憶體上限、回收門檻：要在載入之前設，_init 和最外層的程式也算在內
+    if (mem_limit_kb > 0) engine_set_mem_limit((uint32_t)(mem_limit_kb * 1024));
+    if (gc_pause > 0) engine_set_gc_pause((int)gc_pause);
     int err = engine_load(src, len);
     free(src);
     if (err) {
@@ -719,7 +729,6 @@ int main(int argc, char **argv)
     enum { TOP = 5 };
     uint32_t top_load[TOP] = { 0 }, top_frame[TOP] = { 0 }, top_instr[TOP] = { 0 }, top_pix[TOP] = { 0 }, top_calls[TOP] = { 0 };
     uint64_t sum_load = 0;
-    size_t mem_peak = 0;
     for (int i = 0; i < frames; i++) {
         if (input_path != NULL) {
             input_set(0, script_keys(i));
@@ -731,8 +740,6 @@ int main(int argc, char **argv)
         engine_frame();
         wav_collect();
         if (profile) {
-            size_t mem = script_mem();
-            if (mem > mem_peak) mem_peak = mem;
             uint32_t ld = engine_prof_load();
             sum_load += ld;
             // 插進「最重的 5 幀」（由大到小）
@@ -767,7 +774,8 @@ int main(int argc, char **argv)
     }
     if (profile && frames > 0) {
         // 記憶體：這台電腦是 64 位元，指標是 8 bytes；Pico 是 32 位元，實際會少一些（約 6–7 成）
-        printf("Lua 記憶體（64 位元）：最高 %zu KB，結束時 %zu KB\n", mem_peak / 1024, script_mem() / 1024);
+        // （最高用量改由引擎的配置函式記：每一次要記憶體都看，不會漏掉一幀之內的高峰）
+        printf("Lua 記憶體（64 位元）：最高 %u KB，結束時 %zu KB\n", engine_mem_peak() / 1024, script_mem() / 1024);
         printf("運算預算（Level 1 預估，100%% = Pico 一幀的時間剛好用完）：平均 %llu.%llu%%\n",
                (unsigned long long)(sum_load / frames / 10), (unsigned long long)(sum_load / frames % 10));
         for (int k = 0; k < TOP && top_load[k] > 0; k++) {

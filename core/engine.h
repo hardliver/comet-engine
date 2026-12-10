@@ -42,11 +42,13 @@ const char *engine_check_error(void);
 int engine_eval(const char *src, size_t len, int mode);
 const char *engine_eval_result(void);
 
-// ---- 運算預算（Level 1 = Pico 2，RP2350 150 MHz）----
+// ---- 運算預算（Level 1 = Pico 2，RP2350 144 MHz）----
 // 開發工具用：開著時每幀記錄 Lua 指令數、畫了幾個像素、呼叫了幾次繪圖 API，換算成「預估 Pico 要花幾個 CPU 週期」。
 // 換算係數是估計值（Lua 5.4 在 Cortex-M33 上一個指令約 40 週期、寫一個像素約 8 週期、一次 Lua→C 呼叫約 300 週期），
-// 硬體到了之後（路線圖 2-4）用實機量測校正。一幀的預算 = 150 MHz ÷ 60 = 2,500,000 週期。
-#define L1_CYCLES_PER_FRAME 2500000u
+// 要用實機量測校正（2026-10-24 實機：優化前地圖畫面預估 87%、實際約 230%，優化後還沒重量）。
+// 主機的 CPU 時脈是 144 MHz（不是 SDK 預設的 150：HDMI 和 USB 要分到兩個 PLL，見 platform/pico/README.md），
+// 一幀的預算 = 144 MHz ÷ 60 = 2,400,000 週期。
+#define L1_CYCLES_PER_FRAME 2400000u
 #define L1_CYC_PER_INSTR 40u
 #define L1_CYC_PER_PIXEL 8u
 #define L1_CYC_PER_CALL 300u
@@ -55,6 +57,17 @@ uint32_t engine_prof_instr(void);    // 上一幀的 Lua 指令數
 uint32_t engine_prof_pixels(void);   // 上一幀畫的像素
 uint32_t engine_prof_calls(void);    // 上一幀的繪圖 API 呼叫次數
 uint32_t engine_prof_load(void);     // 上一幀的預估負載（千分比；1000 = 剛好用完 Pico 一幀的時間）
+
+// ---- 記憶體（Studio 的「Pico 實機模式」）----
+// Lua 目前用了多少、這款遊戲載入後最高用過多少（bytes）
+uint32_t engine_mem_used(void);
+uint32_t engine_mem_peak(void);
+// Lua 記憶體上限（bytes，0 = 不限）：超過時遊戲出錯 "not enough memory"，和主機 RAM 用完一樣
+void engine_set_mem_limit(uint32_t bytes);
+// 垃圾回收門檻（%，0 = 平台預設）。主機用 110：RAM 少，早一點回收
+void engine_set_gc_pause(int percent);
+// 關掉目前的遊戲（網頁的 Pico 模式重建唯讀區之前用）
+void engine_unload(void);
 
 // 平台用：每一幀呼叫一次（每秒 60 次）
 void engine_frame(void);

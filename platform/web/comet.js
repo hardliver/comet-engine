@@ -6,6 +6,8 @@
 //   engine.load(luaSource);
 //   const loop = startLoop(engine, canvas, getInput);
 
+import { createPicoPacer, frameCost } from "./picosim.js";
+
 export const SCREEN_W = 320;
 export const SCREEN_H = 240;
 const FRAME_MS = 1000 / 60;   // 一幀幾毫秒（約 16.67）
@@ -237,14 +239,38 @@ export async function createEngine({ wasmUrl = "comet.wasm", onLog = console.log
         // 2. 把文字的 UTF-8 bytes 複製進去
         // 3. 呼叫 engine_load(位置, 長度)
         // 4. 用完 free 還回去（Lua 已經把需要的東西複製走了）
-        load(source) {
+        //
+        // pico: true = 用主機的方式載入（Studio 的「Pico 實機模式」，見 web.c 的 web_load_rom）：
+        // 程式先編譯、放進假的 Flash，Lua 的記憶體用量才會和主機差不多
+        load(source, { pico = false } = {}) {
             const bytes = new TextEncoder().encode(source);
             const ptr = exports.malloc(bytes.length);
             new Uint8Array(exports.memory.buffer).set(bytes, ptr);
-            const err = exports.engine_load(ptr, bytes.length);
+            let err;
+            if (pico) {
+                err = exports.web_load_rom(ptr, bytes.length);
+            } else {
+                if (exports.web_rom_off) exports.web_rom_off();
+                err = exports.engine_load(ptr, bytes.length);
+            }
             exports.free(ptr);
             return err;
         },
+
+        // ---- 記憶體（Pico 實機模式）----
+        // Lua 現在用多少、載入後最高用過多少；唯讀區（假的 Flash）用了多少、總共多大。單位 bytes
+        mem() {
+            return {
+                used: exports.engine_mem_used() >>> 0,
+                peak: exports.engine_mem_peak() >>> 0,
+                rom: exports.web_rom_used() >>> 0,
+                romCap: exports.web_rom_cap() >>> 0,
+            };
+        },
+        // Lua 記憶體上限（bytes，0 = 不限）：超過時遊戲出錯 "not enough memory"，和主機 RAM 用完一樣
+        setMemLimit(bytes) { exports.engine_set_mem_limit(bytes >>> 0); },
+        // 垃圾回收門檻（%，0 = 預設 200）
+        setGcPause(percent) { exports.engine_set_gc_pause(percent | 0); },
 
         // ---- 系統卡匣（Nova 模式，說明見 core/system.h）----
 
@@ -317,8 +343,10 @@ export async function createEngine({ wasmUrl = "comet.wasm", onLog = console.log
             exports.input_set_stick(player, 0, s.lx, s.ly);
             exports.input_set_stick(player, 1, s.rx, s.ry);
         },
-        frame() {
-            exports.engine_frame();
+        // draw = false：只跑 _update、不跑 _draw（主機畫不完時的「跳格」，Pico 實機模式用）
+        frame(draw = true) {
+            if (draw) exports.engine_frame();
+            else exports.engine_frame_nodraw();
             // 這一幀的聲音（core/audio.h）：複製一份交給喇叭（createAudio）
             if (audioOut) {
                 const n = exports.audio_sample_count();
@@ -363,17 +391,33 @@ export async function createEngine({ wasmUrl = "comet.wasm", onLog = console.log
         // 把引擎的畫面（顏色編號）查調色盤，寫進 ImageData。
         // 每次重新取得 memory.buffer：Lua 用到更多記憶體時 wasm 可能換一塊更大的，
         // 舊的 Uint8Array 就失效了
-        present(ctx, image) {
+        //
+        // shot：grab() 拿到的那一張（Pico 模式：畫面要停在主機交給 HDMI 的那一張），沒給就用現在的畫面。
+        // rgb332：照主機 HDMI 的顏色顯示。主機每個像素只送 8 位元：紅 3、綠 3、藍 2 位元
+        // （platform/pico/video.c 的 video_set_palette），低位元都是 0，
+        // 所以 255 會變成 224（藍色 192），顏色比網頁暗一點、相近的顏色會變成同一個
+        present(ctx, image, { shot = null, rgb332 = false } = {}) {
             const memory = new Uint8Array(exports.memory.buffer);
+            const fb = shot ? shot.fb : memory.subarray(fbAddr, fbAddr + SCREEN_W * SCREEN_H);
+            const pal = shot ? shot.pal : memory.subarray(palAddr, palAddr + 256 * 3);
+            const mr = rgb332 ? 0xe0 : 0xff, mg = rgb332 ? 0xe0 : 0xff, mb = rgb332 ? 0xc0 : 0xff;
             const d = image.data;
             for (let i = 0; i < SCREEN_W * SCREEN_H; i++) {
-                const c = memory[fbAddr + i];
-                d[i * 4 + 0] = memory[palAddr + c * 3 + 0];
-                d[i * 4 + 1] = memory[palAddr + c * 3 + 1];
-                d[i * 4 + 2] = memory[palAddr + c * 3 + 2];
+                const c = fb[i];
+                d[i * 4 + 0] = pal[c * 3 + 0] & mr;
+                d[i * 4 + 1] = pal[c * 3 + 1] & mg;
+                d[i * 4 + 2] = pal[c * 3 + 2] & mb;
                 d[i * 4 + 3] = 255;
             }
             ctx.putImageData(image, 0, 0);
+        },
+        // 把現在的畫面和調色盤複製一份（slice = 複製；wasm 記憶體裡那一塊下一幀就會被改掉）
+        grab() {
+            const memory = new Uint8Array(exports.memory.buffer);
+            return {
+                fb: memory.slice(fbAddr, fbAddr + SCREEN_W * SCREEN_H),
+                pal: memory.slice(palAddr, palAddr + 256 * 3),
+            };
         },
     };
 }
@@ -395,6 +439,27 @@ export function startLoop(engine, canvas, getInput, { afterFrame = null } = {}) 
     // 遊戲收到的還是一幀一幀同樣的輸入，所以結果和原速完全相同，只是比較快跑完
     let speed = 1;
 
+    // Pico 實機模式（Studio）：照主機主迴圈的規則跑（picosim.js），畫面停在主機交出去的那一張。
+    // 需要引擎的運算預算開著（engine.profile(true)），才知道每一幀在主機上要花多久
+    let pico = false;
+    const pacer = createPicoPacer();
+    let shown = null;         // 主機目前在 HDMI 上的那一張（grab() 的結果）
+    let wasPaused = false;
+
+    // 主機的一輪：先把上一輪畫好的交給 HDMI，讀一次手把，只更新不畫 behind 次，再完整跑一幀。
+    // 回傳這一輪在主機上花了幾幀的時間
+    function picoRound(behind) {
+        shown = engine.grab();
+        for (let p = 0; p < 4; p++) engine.setInput(p, getInput(p));   // 主機一輪只讀一次手把
+        let cost = 0;
+        for (let k = 0; k <= behind; k++) {
+            engine.frame(k === behind);   // 最後一次才畫
+            cost += frameCost(engine.prof().load);
+            if (afterFrame) afterFrame();
+        }
+        return cost;
+    }
+
     function tick(now) {
         if (!running) return;
         acc += now - last;
@@ -404,14 +469,21 @@ export function startLoop(engine, canvas, getInput, { afterFrame = null } = {}) 
         if (acc > 250) acc = 250;
 
         while (acc >= FRAME_MS) {
-            for (let k = 0; k < speed && !paused; k++) {
-                for (let p = 0; p < 4; p++) engine.setInput(p, getInput(p));
-                engine.frame();
-                if (afterFrame) afterFrame();
+            if (pico && !paused) {
+                if (wasPaused) pacer.reset();   // 暫停的時間不算落後
+                pacer.vblank(picoRound);        // 加速（×2、×4）在 Pico 模式不作用
+            } else {
+                for (let k = 0; k < speed && !paused; k++) {
+                    for (let p = 0; p < 4; p++) engine.setInput(p, getInput(p));
+                    engine.frame();
+                    if (afterFrame) afterFrame();
+                }
             }
+            wasPaused = paused;
             acc -= FRAME_MS;
         }
-        engine.present(ctx, image);
+        // 暫停時顯示現在的畫面（「下一幀」才看得到結果），但顏色照樣用主機的
+        engine.present(ctx, image, { shot: pico && !paused ? shown : null, rgb332: pico });
         requestAnimationFrame(tick);
     }
     requestAnimationFrame(tick);
@@ -420,6 +492,10 @@ export function startLoop(engine, canvas, getInput, { afterFrame = null } = {}) 
         stop() { running = false; },
         setPaused(p) { paused = p; },
         setSpeed(n) { speed = Math.max(1, Math.floor(n)); },
+        // Pico 實機模式開關。stats：主機模擬畫出幾幀、跳過幾幀（累計；要算每秒幾張就自己相減）
+        setPico(on) { pico = !!on; pacer.reset(); shown = null; },
+        pico() { return pico; },
+        picoStats() { return { ...pacer.stats }; },
         speed() { return speed; },
         isPaused() { return paused; },
         // 暫停時一次只跑一幀（除錯用）

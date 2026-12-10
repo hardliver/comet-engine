@@ -43,6 +43,21 @@ int script_failed(void);
 // 遊戲的 Lua 目前用了多少記憶體（bytes，含還沒回收的垃圾）。沒有遊戲回傳 0
 size_t script_mem(void);
 
+// 這款遊戲載入後，Lua 最高用過多少記憶體（bytes）。沒有遊戲回傳 0
+size_t script_mem_peak(void);
+
+// Lua 記憶體的上限（bytes，0 = 不限）。超過時 Lua 先回收垃圾，還是不夠就出錯 "not enough memory"，
+// 和主機 RAM 用完一樣。Studio 的「Pico 實機模式」用；隨時可以改，下一次要記憶體時生效
+void script_set_mem_limit(size_t bytes);
+
+// 垃圾回收門檻：記憶體長到存活量的 percent % 才開始回收（0 = 平台預設；主機 110、其他 200）。
+// 遊戲在跑也馬上生效
+void script_set_gc_pause(int percent);
+
+// 關掉目前的遊戲（釋放 Lua 的全部記憶體）。
+// 網頁的 Pico 模式要在重建唯讀區之前先關掉：舊遊戲的程式就放在那一塊裡
+void script_unload(void);
+
 // 除錯用（Studio 的「狀態」分頁）：在正在執行的遊戲裡跑一段 Lua。
 // mode 0：執行一行指令。先試「return 指令」（算式：顯示結果），不行再當一般敘述執行
 // mode 2：和 0 一樣，但只是讀值（Studio 自己要用的，不停掉重播）

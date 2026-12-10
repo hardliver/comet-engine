@@ -624,7 +624,7 @@ function fail(name, detail)  { console.log(`✗ ${name}\n  ${detail}`); failures
         if (calls !== 2) problems.push(`繪圖呼叫應該是 2，得到 ${calls}`);
         if (instr < 1000 || instr > 10000) problems.push(`Lua 指令數不合理：${instr}`);
         const pct = engine.engine_prof_load();
-        const expect = Math.floor((instr * 40 + pixels * 8 + calls * 300) * 1000 / 2500000);
+        const expect = Math.floor((instr * 40 + pixels * 8 + calls * 300) * 1000 / 2400000);
         if (pct !== expect) problems.push(`負載算錯：${pct}，應該是 ${expect}`);
         engine.engine_profile(0);
         engine.engine_frame();
